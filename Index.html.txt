@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+<title>Round-Based Zombie Survival with Economy</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    background: #0a0a0a;
+    font-family: 'Courier New', Courier, monospace;
+    color: #eee;
+  }
+  #game {
+    display: block;
+    margin: 0 auto;
+    background: linear-gradient(#111, #000);
+    border: 3px solid #660000;
+    touch-action: none;
+  }
+  #hud {
+    position: absolute;
+    top: 10px; left: 10px;
+    font-size: 20px;
+    user-select: none;
+    z-index: 100;
+  }
+  #gameover {
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    color: #ff0000;
+    font-size: 40px;
+    display: none;
+    text-shadow: 0 0 10px #ff0000;
+    text-align: center;
+  }
+  #restartBtn {
+    font-size: 24px;
+    background: #660000;
+    border: none;
+    padding: 12px 24px;
+    color: #fff;
+    cursor: pointer;
+    margin-top: 20px;
+    border-radius: 6px;
+  }
+  #joystickContainer {
+    position: fixed;
+    bottom: 50px; left: 30px;
+    width: 120px; height: 120px;
+    background: rgba(100,0,0,0.3);
+    border-radius: 50%;
+    touch-action: none;
+    user-select: none;
+  }
+  #joystick {
+    position: absolute;
+    left: 40px; top: 40px;
+    width: 40px; height: 40px;
+    background: #cc0000;
+    border-radius: 50%;
+    touch-action: none;
+  }
+  #shootBtn {
+    position: fixed;
+    bottom: 60px; right: 40px;
+    width: 70px; height: 70px;
+    background: #cc0000;
+    border-radius: 50%;
+    text-align: center;
+    line-height: 70px;
+    font-size: 32px;
+    color: white;
+    font-weight: bold;
+    user-select: none;
+    cursor: pointer;
+    touch-action: none;
+  }
+  #damageFlash {
+    pointer-events: none;
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(255,0,0,0.5);
+    opacity: 0;
+    transition: opacity 0.3s ease-out;
+    z-index: 999;
+  }
+  #powerupBox {
+    position: absolute;
+    width: 50px; height: 50px;
+    background: linear-gradient(45deg, #00ffff, #00008b);
+    border: 3px solid #00ffff;
+    border-radius: 12px;
+    user-select: none;
+    z-index: 200;
+    text-align: center;
+    color: #00ffff;
+    font-weight: bold;
+    font-size: 16px;
+    line-height: 50px;
+    cursor: pointer;
+    box-shadow: 0 0 15px #00ffff;
+  }
+  #powerupCost {
+    position: absolute;
+    top: 55px;
+    width: 100%;
+    text-align: center;
+    font-size: 12px;
+    color: #00ffff;
+    user-select: none;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="game" width="600" height="400"></canvas>
+<div id="hud">
+  Health: <span id="health">100</span> | Score: <span id="score">0</span> | Round: <span id="round">1</span> | Money: $<span id="money">0</span> | Weapon: <span id="weapon">Pistol</span>
+</div>
+<div id="gameover">
+  <div>Game Over!</div>
+  <button id="restartBtn">Restart</button>
+</div>
+
+<div id="joystickContainer">
+  <div id="joystick"></div>
+</div>
+
+<div id="shootBtn">●</div>
+<div id="damageFlash"></div>
+
+<div id="powerupBox" title="Use for $950">?</div>
+<div id="powerupCost">$950</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width;
+const H = canvas.height;
+
+const hudHealth = document.getElementById('health');
+const hudScore = document.getElementById('score');
+const hudRound = document.getElementById('round');
+const hudWeapon = document.getElementById('weapon');
+const hudMoney = document.getElementById('money');
+const gameOverDiv = document.getElementById('gameover');
+const restartBtn = document.getElementById('restartBtn');
+const damageFlash = document.getElementById('damageFlash');
+const powerupBox = document.getElementById('powerupBox');
+const powerupCostText = document.getElementById('powerupCost');
+
+let gameOver = false;
+let score = 0;
+let round = 1;
+let zombiesToSpawn = 5;
+let zombiesAlive = 0;
+let spawnInterval = 1000;
+let spawnTimer = 0;
+
+const powerupPrice = 950;
+let money = 0;
+
+const player = {
+  x: W / 2,
+  y: H / 2,
+  size: 28,
+  speed: 3.5,
+  health: 100,
+  color: 'lime',
+};
+
+const bullets = [];
+const zombies = [];
+
+let lastTime = performance.now();
+let shakeTime = 0;
+
+// Weapons definition
+const weapons = {
+  pistol: {name: "Pistol", speed: 9, damage: 1, fireRate: 500},
+  galil: {name: "Pack-a-Punched Galil", speed: 15, damage: 3, fireRate: 150},
+  raygun: {name: "Pack-a-Punched Ray Gun", speed: 12, damage: 10, fireRate: 700},
+};
+
+let currentWeapon = weapons.pistol;
+let canShoot = true;
+
+// Place powerup box randomly on map but visible always
+function placePowerupBox() {
+  powerupBox.style.left = Math.random() * (W - 50) + 'px';
+  powerupBox.style.top = Math.random() * (H - 50) + 'px';
+  powerupBox.style.display = 'block';
+  powerupCostText.style.left = powerupBox.style.left;
+  powerupCostText.style.top = (parseInt(powerupBox.style.top) + 50) + 'px';
+  powerupCostText.style.display = 'block';
+}
+placePowerupBox();
+
+// Mobile joystick setup
+const joystickContainer = document.getElementById('joystickContainer');
+const joystick = document.getElementById('joystick');
+let joystickActive = false;
+let joystickStartX = 0;
+let joystickStartY = 0;
+let joystickX = 0;
+let joystickY = 0;
+
+joystickContainer.addEventListener('touchstart', e => {
+  joystickActive = true;
+  const touch = e.targetTouches[0];
+  joystickStartX = touch.clientX;
+  joystickStartY = touch.clientY;
+  joystick.style.transition = 'none';
+});
+
+joystickContainer.addEventListener('touchmove', e => {
+  if (!joystickActive) return;
+  e.preventDefault();
+  const touch = e.targetTouches[0];
+  joystickX = touch.clientX - joystickStartX;
+  joystickY = touch.clientY - joystickStartY;
+  const maxDistance = 40;
+  const distance = Math.min(maxDistance, Math.hypot(joystickX, joystickY));
+  const angle = Math.atan2(joystickY, joystickX);
+  joystickX = Math.cos(angle) * distance;
+  joystickY = Math.sin(angle) * distance;
+  joystick.style.transform = `translate(${joystickX}px, ${joystickY}px)`;
+});
+
+joystickContainer.addEventListener('touchend', e => {
+  joystickActive = false;
+  joystickX = 0;
+  joystickY = 0;
+  joystick.style.transition = 'transform 0.3s ease';
+  joystick.style.transform = `translate(0,0)`;
+});
+
+// Shoot button
+const shootBtn = document.getElementById('shootBtn');
+shootBtn.addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (!gameOver && canShoot) {
+    shootBullet();
+    canShoot = false;
+    setTimeout(() => { canShoot = true; }, currentWeapon.fireRate);
+  }
+});
+
+// Sound setup (simple beep)
+function playBeep(freq, duration = 100) {
+  try {
+    const ctxAudio = new AudioContext();
+    const osc = ctxAudio.createOscillator();
+    const gain = ctxAudio.createGain();
+    osc.frequency.value = freq;
+    osc.connect(gain);
+    gain.connect(ctxAudio.destination);
+    osc.start();
+    gain.gain.setValueAtTime(0.1, ctxAudio.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctxAudio.currentTime + duration / 1000);
+    osc.stop(ctxAudio.currentTime + duration / 1000);
+  } catch { /* ignore errors on some browsers */ }
+}
+
+// Screen shake and damage flash
+function applyShake(delta) {
+  if (shakeTime > 0) {
+    shakeTime -= delta;
+    const dx = (Math.random() - 0.5) * 10;
+    const dy = (Math.random() - 0.5) * 10;
+    canvas.style.transform = `translate(${dx}px,${dy}px)`;
+  } else {
+    canvas.style.transform = 'none';
+  }
+}
+function flashDamage() {
+  damageFlash.style.opacity = 0.6;
+  setTimeout(() => { damageFlash.style.opacity = 0; }, 300);
+}
+
+// Spawn zombies randomly on edges
+function spawnZombie() {
+  let edge = Math.floor(Math.random() * 4);
+  let x, y;
+  if (edge === 0) {
+    x = Math.random() * W; y = 0;
+  } else if (edge === 1) {
+    x = W; y = Math.random() * H;
+  } else if (edge === 2) {
+    x = Math.random() * W; y = H;
+  } else {
+    x = 0; y = Math.random() * H;
+  }
+  zombies.push({
+    x, y,
+    size: 30,
+    speed: 1 + Math.random() * 0.5 + round * 0.1,
+    color: 'darkred',
+  });
+  zombiesAlive++;
+}
+
+// Player shoots bullet
+function shootBullet() {
+  if (gameOver) return;
+  // Bullet direction from joystick or default up
+  let dirX = 0, dirY = -1;
+  if (joystickX !== 0 || joystickY !== 0) {
+    let dist = Math.hypot(joystickX, joystickY);
+    dirX = joystickX / dist;
+    dirY = joystickY / dist;
+  }
+  bullets.push({
+    x: player.x,
+    y: player.y,
+    size: currentWeapon.name === "Pack-a-Punched Ray Gun" ? 20 : 8,
+    speed: currentWeapon.speed,
+    dirX,
+    dirY,
+    life: 1000,
+    damage: currentWeapon.damage,
+  });
+  playBeep(700, 100);
+}
+
+// Update HUD display
+function updateHud() {
+  hudHealth.textContent = player.health;
+  hudScore.textContent = score;
+  hudRound.textContent = round;
+  hudMoney.textContent = money;
+  hudWeapon.textContent = currentWeapon.name;
+}
+
+// Reset game state
+function resetGame() {
+  player.x = W / 2;
+  player.y = H / 2;
+  player.health = 100;
+  bullets.length = 0;
+  zombies.length = 0;
+  score = 0;
+  round = 1;
+  zombiesToSpawn = 5;
+  zombiesAlive = 0;
+  spawnInterval = 1000;
+  spawnTimer = 0;
+  money = 0;
+  currentWeapon = weapons.pistol;
+  gameOver = false;
+  gameOverDiv.style.display = 'none';
+  updateHud();
+  placePowerupBox();
+  lastTime = performance.now();
+  requestAnimationFrame(loop);
+}
+
+// Use powerup box if clicked/tapped
+powerupBox.addEventListener('click', () => {
+  if (gameOver) return;
+  if (money >= powerupPrice) {
+    money -= powerupPrice;
+    currentWeapon = (Math.random() < 0.5) ? weapons.galil : weapons.raygun;
+    playBeep(900, 300);
+    updateHud();
+  } else {
+    alert("Not enough money! You need $950.");
+  }
+});
+
+// Update game logic every frame
+function update(delta) {
+  if (gameOver) return;
+
+  // Move player with joystick
+  if (joystickX !== 0 || joystickY !== 0) {
+    let dist = Math.hypot(joystickX, joystickY);
+    let normX = joystickX / dist;
+    let normY = joystickY / dist;
+    player.x += normX * player.speed;
+    player.y += normY * player.speed;
+  }
+
+  // Keep player inside canvas
+  player.x = Math.min(W - player.size / 2, Math.max(player.size / 2, player.x));
+  player.y = Math.min(H - player.size / 2, Math.max(player.size / 2, player.y));
+
+  // Update bullets
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    b.x += b.dirX * b.speed;
+    b.y += b.dirY * b.speed;
+    b.life -= delta * 1000;
+    if (b.life <= 0) bullets.splice(i, 1);
+  }
+
+  // Update zombies
+  for (let i = zombies.length - 1; i >= 0; i--) {
+    const z = zombies[i];
+    let dx = player.x - z.x;
+    let dy = player.y - z.y;
+    let dist = Math.hypot(dx, dy);
+    if (dist > 0) {
+      z.x += (dx / dist) * z.speed;
+      z.y += (dy / dist) * z.speed;
+    }
+
+    // Zombie touches player
+    if (dist < (player.size + z.size) / 2) {
+      player.health -= 15;
+      zombies.splice(i, 1);
+      zombiesAlive--;
+      flashDamage();
+      playBeep(300, 200);
+      shakeTime = 0.5;
+      if (player.health <= 0) {
+        player.health = 0;
+        endGame();
+      }
+      continue;
+    }
+
+    // Bullets hit zombie
+    for (let j = bullets.length - 1; j >= 0; j--) {
+      const b = bullets[j];
+      let dx2 = z.x - b.x;
+      let dy2 = z.y - b.y;
+      let dist2 = Math.hypot(dx2, dy2);
+      if (dist2 < (z.size + b.size) / 2) {
+        zombiesAlive--;
+        zombies.splice(i, 1);
+        bullets.splice(j, 1);
+        score += 10;
+        // Cost $10 per bullet hit
+        money -= 10;
+        if (money < 0) money = 0;
+        // Gain $130 per kill
+        money += 130;
+        playBeep(500, 100);
+        break;
+      }
+    }
+  }
+
+  // Spawn zombies over time if not spawned all for the round
+  spawnTimer += delta * 1000;
+  if (zombiesAlive < zombiesToSpawn && spawnTimer > spawnInterval) {
+    spawnZombie();
+    spawnTimer = 0;
+  }
+
+  // If all zombies dead, next round
+  if (zombiesAlive === 0) {
+    if (round < 10) {
+      round++;
+      zombiesToSpawn *= 2;
+      spawnInterval = Math.max(400, spawnInterval - 50);
+    }
+  }
+
+  updateHud();
+  applyShake(delta);
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  // Dark blood splatter effect randomly
+  if (Math.random() < 0.02) {
+    ctx.fillStyle = 'rgba(150,0,0,0.2)';
+    ctx.beginPath();
+    ctx.arc(Math.random() * W, Math.random() * H, Math.random() * 15 + 5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Draw player glowing
+  ctx.shadowColor = 'lime';
+  ctx.shadowBlur = 15;
+  ctx.fillStyle = player.color;
+  ctx.beginPath();
+  ctx.arc(player.x, player.y, player.size / 2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // Draw bullets
+  ctx.shadowColor = 'yellow';
+  ctx.shadowBlur = 10;
+  bullets.forEach(b => {
+    ctx.beginPath();
+    ctx.fillStyle = 'yellow';
+    ctx.arc(b.x, b.y, b.size / 2, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.shadowBlur = 0;
+
+  // Draw zombies
+  ctx.shadowColor = 'darkred';
+  ctx.shadowBlur = 10;
+  zombies.forEach(z => {
+    ctx.beginPath();
+    ctx.fillStyle = z.color;
+    ctx.arc(z.x, z.y, z.size / 2, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.shadowBlur = 0;
+}
+
+function endGame() {
+  gameOver = true;
+  gameOverDiv.style.display = 'block';
+}
+
+function loop(time) {
+  let
